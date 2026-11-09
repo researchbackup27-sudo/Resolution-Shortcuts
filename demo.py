@@ -5,10 +5,11 @@ Needs none of the paper's datasets and downloads no weights. Four classes of pro
 generated stripe textures (the class is the stripe angle) are written as PNG files. In a
 "web-scraped" copy the 90deg files are tiny; in the clean copy every file is large. A small
 CNN is trained on the clean images with and without the injection (90deg training images
-shrunk to 24 px at the stored size), with plain inputs and with the FP-canon view. Images
-are stored at 72 px and cropped to 64 px, so every size of the paper is scaled down; the
-learning rate is raised because the network starts from random weights. Runs on a laptop CPU
-in about two minutes.
+shrunk to 24 px at the stored size), with plain inputs and with the FP-canon view, and every
+configuration of the paper is then trained for one epoch on one injected fold. Images are
+stored at 72 px and cropped to 64 px, so every size of the paper is scaled down; the learning
+rate is raised because the network starts from random weights. Runs on a laptop CPU in under
+three minutes.
 
 Every number printed is computed from real runs here, not stubbed. The toy numbers illustrate the mechanism
 and are not evidence for the paper's results; at this scale the decision rules print FAIL.
@@ -36,6 +37,7 @@ N_PATIENTS = 24
 TOY = rs.Recipe(store=72, size=64, test_res=(64, 32, 16, 9), train_res=(9, 64), fp_res=(8, 12), fp_res_test=10,
                 epochs=8, lr=3e-3)
 SHARP, LOWEST = TOY.size, min(TOY.test_res)
+SMOKE = TOY.but(epochs=1, canon_res=13, canon_jitter=(9, 13), route_range=(9, 32))
 
 
 def render(rng, theta, freq, phase, tint, bg, n):
@@ -115,6 +117,19 @@ class TinyNet(nn.Module):
         return self.forward_head(self.forward_features(x))
 
 
+def toy_model(config, K):
+    """TinyNet in the form build_model gives each configuration (two heads, adversarial head, anti-aliasing)."""
+    if config in ("rdc", "rdcfp"):
+        return rs.TwoHeadClassifier(TinyNet(0), K, [LOWRES])
+    m = TinyNet(K)
+    if config == "aaconvnext":
+        return rs.antialias(m, expected_strides=(2, 2, 2))
+    if config == "adv":
+        m.adv_head = nn.Sequential(nn.Linear(m.num_features, rs.ADV_HIDDEN), nn.ReLU(),
+                                   nn.Linear(rs.ADV_HIDDEN, len(SMOKE.res_bins) + 1))
+    return m
+
+
 def load(files):
     out = [rs.load_image(f, store=TOY.store) for f in files]
     return np.stack([o[0] for o in out]), np.stack([o[1] for o in out]), [o[2] for o in out]
@@ -129,7 +144,7 @@ def main():
     clean_files, scraped_files, y, pid, dups = make_files()
     K = len(CLASSES)
 
-    print("[1/8] Audit: sharpness descriptors, flag rule, perceptual-hash grouping")
+    print("[1/9] Audit: sharpness descriptors, flag rule, perceptual-hash grouping")
     X, g32, meta = load(clean_files)
     D = rs.phash_distance(g32)
     H = np.stack([rs.phash_bits(g) for g in g32])
@@ -164,7 +179,7 @@ def main():
     print(f"  injected   : 90deg described as {INJ_SIZE} x {INJ_SIZE} files, sharpness on the injected view; sharpness-only "
           f"recall {res['sharpness']['recall']['90deg']:.2f}, flagged {res['sharpness']['flagged']}; injection may proceed: {gate}")
 
-    print("\n[2/8] Folds: stratified group split vs random split")
+    print("\n[2/9] Folds: stratified group split vs random split")
     folds = {}
     for s in SEEDS:
         folds[("grouped", s)] = rs.grouped_folds(y, groups, s, N_FOLDS)
@@ -205,7 +220,7 @@ def main():
               f"{inj['f1'].mean():.3f}, ECE clean {ref['ece'].mean():.3f}; other classes called 90deg at {LOWEST} px: "
               f"clean {ref['shrink'].mean():.3f}, injected {inj['shrink'].mean():.3f}")
 
-    print(f"\n[3/8] Injection test, plain inputs ({len(SEEDS)} seeds x {N_FOLDS} grouped folds, {TOY.epochs} epochs each)")
+    print(f"\n[3/9] Injection test, plain inputs ({len(SEEDS)} seeds x {N_FOLDS} grouped folds, {TOY.epochs} epochs each)")
     t = time.time()
     run("plain", "grouped", False)
     run("plain", "grouped", True)
@@ -213,7 +228,7 @@ def main():
     report("plain")
     print(f"  ({time.time() - t:.0f} s)")
 
-    print("\n[4/8] Injection test, FP-canon view (pre-filter, random kernel and size, low-pass, noise)")
+    print("\n[4/9] Injection test, FP-canon view (pre-filter, random kernel and size, low-pass, noise)")
     t = time.time()
     run("fpcanon", "grouped", False)
     run("fpcanon", "grouped", True)
@@ -224,7 +239,20 @@ def main():
     print("  recall, not from delta_chain.")
     print(f"  ({time.time() - t:.0f} s)")
 
-    print("\n[5/8] Spectral analysis of the model inputs (injected and chain routes vs the sharp route)")
+    print(f"\n[5/9] Every configuration ({len(rs.CONFIGS)}), one epoch on grouped fold 0 of seed 0 with the injection")
+    t = time.time()
+    for config in rs.CONFIGS:
+        o = rs.run_unit(X, y, folds[("grouped", 0)], 0, 0, config, K, build=lambda c=config: toy_model(c, K),
+                        recipe=SMOKE, inject_spec=(LOWRES, INJ_SIZE))
+        probs = [o["prob"][r] for r in o["prob"] if not isinstance(r, str)]
+        ok = all(np.isfinite(p).all() and np.allclose(p.sum(1), 1, atol=1e-4) for p in probs)
+        ok &= bool(np.isfinite(o["train_loss"]).all())
+        print(f"  {config:11s} training loss {o['train_loss'][-1]:.3f}; probabilities at {len(probs)} test sizes "
+              f"finite and normalised: {'yes' if ok else '*** NO ***'}")
+    print("  One epoch checks that each configuration trains and predicts; it says nothing about how well.")
+    print(f"  ({time.time() - t:.0f} s)")
+
+    print("\n[6/9] Spectral analysis of the model inputs (injected and chain routes vs the sharp route)")
     xs = torch.from_numpy(X).permute(0, 3, 1, 2).float().div(255)
     routes = rs.spectral_routes(xs, INJ_SIZE, TOY)
     rng = np.random.default_rng(rs.SPECTRUM_SEED)
@@ -239,7 +267,7 @@ def main():
             txt = ", ".join(f"{b} {m:+.1f} [{lo:+.1f}, {hi:+.1f}]" for b, (m, lo, hi) in db.items())
             print(f"  {canon:7s} {route:8s} dB: {txt}; probe AUC {pr['auc']:.3f} [{pr['auc_ci'][0]:.3f}, {pr['auc_ci'][1]:.3f}]")
 
-    print("\n[6/8] Statistics on the per-unit values (unit = seed x fold)")
+    print("\n[7/9] Statistics on the per-unit values (unit = seed x fold)")
     pl, plr = units[("plain", "grouped", True)], units[("plain", "grouped", False)]
     fp, fpr = units[("fpcanon", "grouped", True)], units[("fpcanon", "grouped", False)]
     fam = {"plain Delta_c": rs.sharp_recall_drop(pl["rec"], plr["rec"]),
@@ -261,7 +289,7 @@ def main():
     print(f"  McNemar fpcanon vs plain (clean, per seed): largest p {mc['p_mcnemar']:.4g}, "
           f"seeds with p < 0.05: {mc['seeds_significant']}/{len(SEEDS)}")
 
-    print("\n[7/8] Pre-specified decision rules (one injection here; the paper requires both)")
+    print("\n[8/9] Pre-specified decision rules (one injection here; the paper requires both)")
     cost = summ["fpcanon - plain accuracy"]
     print(f"  with {len(SEEDS) * N_FOLDS} units the smallest two-sided Wilcoxon p is {2 / 2 ** (len(SEEDS) * N_FOLDS):.4f}, "
           "so BH within a family of five can stay above 0.05 even when every unit agrees")
@@ -277,7 +305,7 @@ def main():
     print(f"  fpcanon  cost: {cost['mean_delta']:+.2f} pts, CI lower bound {cost['ci_lo']:+.2f}; affordability "
           f"{rs.affordability_rule(cost['ci_lo'])}; kill rule {rs.kill_rule([cost['mean_delta']], verdicts['fpcanon'])}")
 
-    print("\n[8/8] Implementation checks (fast or library path vs an independent reference)")
+    print("\n[9/9] Implementation checks (fast or library path vs an independent reference)")
     checks(g32[:40], link, same_patient, groups)
     print(f"\nTotal runtime {time.time() - t0:.0f} s")
 

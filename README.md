@@ -13,9 +13,10 @@ Reference implementation for:
   JPEG), Canon, FP-canon, RDC and RDC-fp, Route-aug, the anti-aliased ConvNeXt-T, the training recipe, the
   evaluation measures, the statistical tests, the pre-specified decision rules and the spectral analysis.
 - `demo.py`: runs the audit, the grouped folds, the injection test with plain inputs and with the FP-canon view,
-  the spectral analysis, the statistics and the decision rules on synthetic stripe textures with an injected
-  resolution shortcut, then checks the implementation against independent references. Needs none of the datasets,
-  downloads no weights, and finishes in about two minutes on a CPU. The toy numbers illustrate the mechanism
+  a one-epoch training and prediction pass of every configuration in `CONFIGS` on an injected fold, the spectral
+  analysis, the statistics and the decision rules on synthetic stripe textures with an injected resolution
+  shortcut, then checks the implementation against independent references. Needs none of the datasets, downloads
+  no weights, and finishes in under three minutes on a CPU. The toy numbers illustrate the mechanism
   and are not evidence for the paper's results; at this scale the decision rules print FAIL.
 
 ```
