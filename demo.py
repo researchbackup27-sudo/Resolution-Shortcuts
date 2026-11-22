@@ -8,7 +8,7 @@ CNN is trained on the clean images with and without the injection (90deg trainin
 shrunk to 24 px at the stored size), with plain inputs and with the FP-canon view, and every
 configuration of the paper is then trained for one epoch on one injected fold. Images are
 stored at 72 px and cropped to 64 px, so every size of the paper is scaled down; the learning
-rate is raised because the network starts from random weights. Runs on a laptop CPU in under
+rate is raised because the network starts from random weights. Runs on a laptop CPU in about
 three minutes.
 
 Every number printed is computed from real runs here, not stubbed. The toy numbers illustrate the mechanism
@@ -37,7 +37,7 @@ N_PATIENTS = 24
 TOY = rs.Recipe(store=72, size=64, test_res=(64, 32, 16, 9), train_res=(9, 64), fp_res=(8, 12), fp_res_test=10,
                 epochs=8, lr=3e-3)
 SHARP, LOWEST = TOY.size, min(TOY.test_res)
-SMOKE = TOY.but(epochs=1, canon_res=13, canon_jitter=(9, 13), route_range=(9, 32))
+SMOKE = TOY.but(epochs=1, canon_res=13, canon_jitter=(9, 13), canon24_res=7, route_range=(9, 32))
 
 
 def render(rng, theta, freq, phase, tint, bg, n):

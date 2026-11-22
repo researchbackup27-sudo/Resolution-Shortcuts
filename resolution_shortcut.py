@@ -1,5 +1,5 @@
-"""Reference implementation of the methods in "Small file, healthy eye: testing
-resolution-shortcut fixes by injecting the shortcut into clean clinical images".
+"""Reference implementation of the methods in "Small file, healthy eye: suppressing
+resampling fingerprints to remove resolution shortcuts, tested by shortcut injection".
 
 Every function corresponds to a numbered equation or a named procedure in the paper.
 Choices that affect results are module constants or arguments (collected per run in
@@ -18,6 +18,7 @@ Map from the paper to this module:
                                                       GradReverse, grl_lambda, degradation_bin
   Injection at the stored size, chain test .......... inject, chain_view, training_views
   Canon, FP-canon Eq. (fpcanon) ..................... canon_view, fp_canon
+  Canon-24 ablation (24 px, nothing else) ........... train_step, predict (config "canon24")
   RDC / RDC-fp, Eqs. (rdcloss), (rdccombine) ........ TwoHeadClassifier, two_head_loss,
                                                       combine_heads
   Route-aug (matched / mismatched) .................. route_aug
@@ -53,7 +54,7 @@ from scipy.fft import dct, dctn
 __all__ = [
     "IMG_STORE", "IMG_SIZE", "TEST_RES", "SEEDS", "N_FOLDS", "EPOCHS", "BATCH", "LR", "WEIGHT_DECAY",
     "WARMUP_EPOCHS", "BACKBONES", "INJECTIONS", "TRAIN_RES_RANGE", "RES_BINS", "CANON_RES", "CANON_JITTER",
-    "FP_RES_RANGE", "FP_RES_TEST", "FP_PREFILTER", "FP_MODES", "FP_SIGMA", "FP_SIGMA_TEST", "FP_NOISE",
+    "CANON24_RES", "FP_RES_RANGE", "FP_RES_TEST", "FP_PREFILTER", "FP_MODES", "FP_SIGMA", "FP_SIGMA_TEST", "FP_NOISE",
     "FP_NOISE_TEST", "ROUTE_P", "ROUTE_RANGE", "ROUTE_MM_DOWN", "ROUTE_MM_UP", "AA_TAPS", "AA_STRIDES",
     "PHASH_SIZE", "PHASH_MAX_BITS", "FEAT_COS_MIN", "FLAG_RECALL", "RF_TREES", "N_BOOT", "ECE_BINS",
     "PHENOMENON_DROP", "ALPHA", "IMMUNITY_DROP", "IMMUNITY_CI_LO", "IMMUNITY_F1_CI_LO", "REF_RECALL_FLOOR",
@@ -95,6 +96,7 @@ JPEG_QUALITY = (10, 90)
 
 CANON_RES = 45
 CANON_JITTER = (32, 45)
+CANON24_RES = 24
 FP_RES_RANGE, FP_RES_TEST = (20, 28), 24
 FP_PREFILTER = (0.8, 1.2)
 FP_MODES = ("area", "bilinear", "bicubic")
@@ -128,7 +130,7 @@ SPECTRUM_SEED, SPECTRUM_BOOT, PROBE_BOOT = 20261108, 2000, 1000
 SPECTRUM_BANDS = {"low_1_10": (1, 10), "mid_11_22": (11, 22), "near_23_24": (23, 24), "high_25_112": (25, 112)}
 
 CONFIGS = ("plain", "resaug1", "resaug2", "src", "adv", "augmix", "blur", "jpeg", "canon", "fpcanon",
-           "rdc", "rdcfp", "routeaug", "routeaug_mm", "aaconvnext")
+           "rdc", "rdcfp", "routeaug", "routeaug_mm", "aaconvnext", "canon24")
 
 
 @dataclass(frozen=True)
@@ -141,6 +143,7 @@ class Recipe:
     res_bins: tuple = RES_BINS
     canon_res: int = CANON_RES
     canon_jitter: tuple = CANON_JITTER
+    canon24_res: int = CANON24_RES
     fp_res: tuple = FP_RES_RANGE
     fp_res_test: int = FP_RES_TEST
     fp_prefilter: tuple = FP_PREFILTER
@@ -632,7 +635,7 @@ def train_step(model, x, t, config, rng, nrm, recipe=None, step=0, steps=1):
     if config == "resaug1":
         sel = torch.from_numpy(rng.random(len(x)) < rc.aug_p).to(x.device)
         x = torch.where(sel[:, None, None, None], degrade(x, r, rc.size), x)
-    elif config in ("blur", "canon", "fpcanon"):
+    elif config in ("blur", "canon", "fpcanon", "canon24"):
         with torch.autocast(x.device.type, enabled=False):
             if config == "blur":
                 from torchvision.transforms.functional import gaussian_blur
@@ -641,6 +644,8 @@ def train_step(model, x, t, config, rng, nrm, recipe=None, step=0, steps=1):
                 x = torch.where(sel[:, None, None, None], gaussian_blur(x, [rc.blur_kernel] * 2, [s, s]), x)
             elif config == "canon":
                 x = canon_view(x, None, rc)
+            elif config == "canon24":
+                x = degrade(x, rc.canon24_res, rc.size)
             else:
                 x = fp_canon(x, rng, True, rc)
     if config in ("resaug2", "src", "adv"):
@@ -735,6 +740,9 @@ def predict(model, images, test_idx, config, rng, recipe=None, resolutions=None,
                     prob = torch.softmax(model(nrm(canon_view(x, r, rc))).float(), 1)
                 elif config == "fpcanon":
                     prob = torch.softmax(model(nrm(fp_canon(xr, rng, False, rc))).float(), 1)
+                elif config == "canon24":
+                    v = degrade(xr, rc.canon24_res, rc.size) if r > rc.canon24_res else xr
+                    prob = torch.softmax(model(nrm(v)).float(), 1)
                 elif two:
                     v_t = fp_canon(xr, rng, False, rc) if config == "rdcfp" else canon_view(x, r, rc)
                     pt = torch.softmax(model.triage_logits(nrm(v_t)).float(), 1)

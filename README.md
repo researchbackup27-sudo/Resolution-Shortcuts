@@ -2,7 +2,7 @@
 
 Reference implementation for:
 
-**Small file, healthy eye: testing resolution-shortcut fixes by injecting the shortcut into clean clinical images**
+**Small file, healthy eye: suppressing resampling fingerprints to remove resolution shortcuts, tested by shortcut injection**
 
 ## Contents
 
@@ -10,13 +10,13 @@ Reference implementation for:
   shortcut audit (Laplacian variance, the high-frequency share rho_HF, the metadata and sharpness-only flag rule),
   the perceptual hash over eight rotations and reflections, duplicate and patient grouping and grouped folds,
   the shortcut injection and the chain test, the generic fixes (resolution augmentation, SRC, ADV, AugMix, blur,
-  JPEG), Canon, FP-canon, RDC and RDC-fp, Route-aug, the anti-aliased ConvNeXt-T, the training recipe, the
+  JPEG), Canon, FP-canon, RDC and RDC-fp, Route-aug, the anti-aliased ConvNeXt-T, the Canon-24 ablation, the training recipe, the
   evaluation measures, the statistical tests, the pre-specified decision rules and the spectral analysis.
 - `demo.py`: runs the audit, the grouped folds, the injection test with plain inputs and with the FP-canon view,
   a one-epoch training and prediction pass of every configuration in `CONFIGS` on an injected fold, the spectral
   analysis, the statistics and the decision rules on synthetic stripe textures with an injected resolution
   shortcut, then checks the implementation against independent references. Needs none of the datasets, downloads
-  no weights, and finishes in under three minutes on a CPU. The toy numbers illustrate the mechanism
+  no weights, and finishes in about three minutes on a CPU. The toy numbers illustrate the mechanism
   and are not evidence for the paper's results; at this scale the decision rules print FAIL.
 
 ```
