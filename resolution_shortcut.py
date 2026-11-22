@@ -19,6 +19,7 @@ Map from the paper to this module:
   Injection at the stored size, chain test .......... inject, chain_view, training_views
   Canon, FP-canon Eq. (fpcanon) ..................... canon_view, fp_canon
   Canon-24 ablation (24 px, nothing else) ........... train_step, predict (config "canon24")
+  FP-canon without pre-filter (ablation) ............ fp_canon(prefilter=False), config "fpnopf"
   RDC / RDC-fp, Eqs. (rdcloss), (rdccombine) ........ TwoHeadClassifier, two_head_loss,
                                                       combine_heads
   Route-aug (matched / mismatched) .................. route_aug
@@ -130,7 +131,7 @@ SPECTRUM_SEED, SPECTRUM_BOOT, PROBE_BOOT = 20261108, 2000, 1000
 SPECTRUM_BANDS = {"low_1_10": (1, 10), "mid_11_22": (11, 22), "near_23_24": (23, 24), "high_25_112": (25, 112)}
 
 CONFIGS = ("plain", "resaug1", "resaug2", "src", "adv", "augmix", "blur", "jpeg", "canon", "fpcanon",
-           "rdc", "rdcfp", "routeaug", "routeaug_mm", "aaconvnext", "canon24")
+           "rdc", "rdcfp", "routeaug", "routeaug_mm", "aaconvnext", "canon24", "fpnopf")
 
 
 @dataclass(frozen=True)
@@ -476,11 +477,13 @@ def canon_view(x, r=None, recipe=None):
     return degrade(xr, rc.canon_res, rc.size) if r > rc.canon_res else xr
 
 
-def fp_canon(x, rng, train, recipe=None):
+def fp_canon(x, rng, train, recipe=None, prefilter=True):
     """Eq. (fpcanon): F_FP(x) = U(clip(G_sl * K_r(G_sp * x) + eta * eps)), sigma_p = u (size/r - 1) / 2.
 
     Training draws r, u, the kernel, sigma_l and eta once per batch; test uses r = 24, area,
     u = 1, sigma_l = 0.6, eta = 0.025, with noise drawn from the run's seeded generator.
+    prefilter=False skips G_sp (the "FP-canon without pre-filter" ablation); u is still drawn,
+    so every other random draw matches FP-canon.
     """
     from torchvision.transforms.functional import gaussian_blur
     rc = recipe or Recipe()
@@ -494,7 +497,8 @@ def fp_canon(x, rng, train, recipe=None):
         r, mode, s, eta, u = rc.fp_res_test, "area", rc.fp_sigma_test, rc.fp_noise_test, 1.0
     sp = u * 0.5 * (rc.size / r - 1)
     k = 2 * int(np.ceil(3 * sp)) + 1
-    x = gaussian_blur(x, [k, k], [sp, sp])
+    if prefilter:
+        x = gaussian_blur(x, [k, k], [sp, sp])
     kw = {} if mode == "area" else dict(align_corners=False, antialias=True)
     lo = F.interpolate(x, size=(r, r), mode=mode, **kw)
     lo = gaussian_blur(lo, [FP_LOWPASS_KERNEL, FP_LOWPASS_KERNEL], [s, s])
@@ -635,7 +639,7 @@ def train_step(model, x, t, config, rng, nrm, recipe=None, step=0, steps=1):
     if config == "resaug1":
         sel = torch.from_numpy(rng.random(len(x)) < rc.aug_p).to(x.device)
         x = torch.where(sel[:, None, None, None], degrade(x, r, rc.size), x)
-    elif config in ("blur", "canon", "fpcanon", "canon24"):
+    elif config in ("blur", "canon", "fpcanon", "canon24", "fpnopf"):
         with torch.autocast(x.device.type, enabled=False):
             if config == "blur":
                 from torchvision.transforms.functional import gaussian_blur
@@ -647,7 +651,7 @@ def train_step(model, x, t, config, rng, nrm, recipe=None, step=0, steps=1):
             elif config == "canon24":
                 x = degrade(x, rc.canon24_res, rc.size)
             else:
-                x = fp_canon(x, rng, True, rc)
+                x = fp_canon(x, rng, True, rc, prefilter=config == "fpcanon")
     if config in ("resaug2", "src", "adv"):
         fh, fl = model.forward_features(nrm(x)), model.forward_features(nrm(degrade(x, r, rc.size)))
         zh, zl = model.forward_head(fh), model.forward_head(fl)
@@ -738,8 +742,9 @@ def predict(model, images, test_idx, config, rng, recipe=None, resolutions=None,
                 xr = degrade(x, r, rc.size)
                 if config == "canon":
                     prob = torch.softmax(model(nrm(canon_view(x, r, rc))).float(), 1)
-                elif config == "fpcanon":
-                    prob = torch.softmax(model(nrm(fp_canon(xr, rng, False, rc))).float(), 1)
+                elif config in ("fpcanon", "fpnopf"):
+                    v = fp_canon(xr, rng, False, rc, prefilter=config == "fpcanon")
+                    prob = torch.softmax(model(nrm(v)).float(), 1)
                 elif config == "canon24":
                     v = degrade(xr, rc.canon24_res, rc.size) if r > rc.canon24_res else xr
                     prob = torch.softmax(model(nrm(v)).float(), 1)
