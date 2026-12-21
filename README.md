@@ -1,4 +1,4 @@
-# Small-File-Healthy-Eye
+# Resolution-Shortcuts
 
 Reference implementation for:
 
