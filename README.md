@@ -2,7 +2,7 @@
 
 Reference implementation for:
 
-**Small file, healthy eye: suppressing resampling fingerprints to remove resolution shortcuts, tested by shortcut injection**
+**Resolution shortcuts in web-collected medical images: fixes that pass degraded-image tests fail on sharp images**
 
 ## Contents
 

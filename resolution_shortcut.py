@@ -1,5 +1,5 @@
-"""Reference implementation of the methods in "Small file, healthy eye: suppressing
-resampling fingerprints to remove resolution shortcuts, tested by shortcut injection".
+"""Reference implementation of the methods in "Resolution shortcuts in web-collected medical
+images: fixes that pass degraded-image tests fail on sharp images".
 
 Every function corresponds to a numbered equation or a named procedure in the paper.
 Choices that affect results are module constants or arguments (collected per run in
