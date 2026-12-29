@@ -17,6 +17,7 @@ Map from the paper to this module:
   Res-aug, SRC, ADV, AugMix, Blur, JPEG ............. train_step (configs in CONFIGS),
                                                       GradReverse, grl_lambda, degradation_bin
   Injection at the stored size, chain test .......... inject, chain_view, training_views
+  Graded injection, equal shrinking ................. injection_mask, equal_share
   Canon, FP-canon Eq. (fpcanon) ..................... canon_view, fp_canon
   Canon-24 ablation (24 px, nothing else) ........... train_step, predict (config "canon24")
   FP-canon without pre-filter (ablation) ............ fp_canon(prefilter=False), config "fpnopf"
@@ -24,6 +25,7 @@ Map from the paper to this module:
                                                       combine_heads
   Route-aug (matched / mismatched) .................. route_aug
   Anti-aliased ConvNeXt-T ........................... Blur, antialias
+  Photo-aug (colour jitter, greyscale, blur) ........ photo_aug, config "photoaug"
   Models, training recipe, entry point .............. build_model, lr_factor, train_model,
                                                       predict, run_unit
   Eq. (drop), Eq. (chain), shrink test, metrics ..... sharp_recall_drop, chain_difference,
@@ -32,7 +34,8 @@ Map from the paper to this module:
                                                       benjamini_hochberg, rank_biserial,
                                                       corrected_t_interval, nadeau_bengio_p,
                                                       paired_summary, unpaired_summary,
-                                                      mcnemar_per_seed, friedman
+                                                      mcnemar_per_seed, friedman, holm,
+                                                      page_trend, patient_recall_drop
   Table "Pre-specified decision rules" .............. phenomenon_rule, immunity_rule, chain_rule,
                                                       affordability_rule, recovery_rule, kill_rule,
                                                       shrink_rule, rdc_fix_rule, rdc_parity_rule
@@ -54,9 +57,10 @@ from scipy.fft import dct, dctn
 
 __all__ = [
     "IMG_STORE", "IMG_SIZE", "TEST_RES", "SEEDS", "N_FOLDS", "EPOCHS", "BATCH", "LR", "WEIGHT_DECAY",
-    "WARMUP_EPOCHS", "BACKBONES", "INJECTIONS", "TRAIN_RES_RANGE", "RES_BINS", "CANON_RES", "CANON_JITTER",
+    "WARMUP_EPOCHS", "BACKBONES", "INJECTIONS", "INJECTION_SHARES", "MASK_SEED", "TRAIN_RES_RANGE", "RES_BINS", "CANON_RES", "CANON_JITTER",
     "CANON24_RES", "FP_RES_RANGE", "FP_RES_TEST", "FP_PREFILTER", "FP_MODES", "FP_SIGMA", "FP_SIGMA_TEST", "FP_NOISE",
     "FP_NOISE_TEST", "ROUTE_P", "ROUTE_RANGE", "ROUTE_MM_DOWN", "ROUTE_MM_UP", "AA_TAPS", "AA_STRIDES",
+    "PHOTO_JITTER", "PHOTO_P", "PHOTO_BLUR_KERNEL", "PHOTO_BLUR_SIGMA",
     "PHASH_SIZE", "PHASH_MAX_BITS", "FEAT_COS_MIN", "FLAG_RECALL", "RF_TREES", "N_BOOT", "ECE_BINS",
     "PHENOMENON_DROP", "ALPHA", "IMMUNITY_DROP", "IMMUNITY_CI_LO", "IMMUNITY_F1_CI_LO", "REF_RECALL_FLOOR",
     "CHAIN_MAX", "INJ_RECALL_FLOOR", "AFFORDABLE_CI_LO", "KILL_COST", "SHRINK_MAX", "RDC_FIX_DROP",
@@ -65,12 +69,13 @@ __all__ = [
     "degrade", "load_image", "laplacian_variance", "hf_share", "sharpness_descriptors", "audit_features",
     "injected_audit_inputs", "require_sharpness_flag", "audit_flags", "phash_bits", "dihedral", "phash_distance", "UnionFind", "connected_groups",
     "feature_links", "exact_duplicates", "grouped_folds", "random_folds", "exposed",
-    "inject", "chain_view", "route_aug", "training_views", "test_views", "canon_view", "fp_canon",
+    "inject", "equal_share", "injection_mask", "chain_view", "route_aug", "photo_aug", "training_views", "test_views", "canon_view", "fp_canon",
     "GradReverse", "grl_lambda", "degradation_bin", "TwoHeadClassifier", "two_head_loss", "combine_heads",
     "Blur", "antialias", "build_model", "lr_factor", "train_step", "train_model", "predict", "run_unit",
     "class_recall", "sharp_recall_drop", "chain_difference", "shrink_test_rate", "macro_f1", "ece",
     "rng_for", "bootstrap_ci", "wilcoxon_p", "benjamini_hochberg", "rank_biserial", "corrected_t_interval",
     "nadeau_bengio_p", "paired_summary", "unpaired_summary", "mcnemar_per_seed", "friedman",
+    "holm", "page_trend", "patient_recall_drop",
     "phenomenon_rule", "immunity_rule", "chain_rule", "affordability_rule", "recovery_rule", "kill_rule",
     "shrink_rule", "rdc_fix_rule", "rdc_parity_rule",
     "spectral_routes", "radial_log_power", "patient_bootstrap", "spectral_difference_db", "linear_probe_auc",
@@ -88,6 +93,8 @@ BACKBONES = {"convnext_tiny": "convnext_tiny.fb_in1k", "densenet121": "densenet1
              "deit_small": "deit_small_patch16_224.fb_in1k", "efficientnet_b0": "efficientnet_b0.ra_in1k"}
 
 INJECTIONS = {"ACK": 56, "BCC": 40}
+INJECTION_SHARES = (0.50, 0.80, 0.95)
+MASK_SEED = 777
 TRAIN_RES_RANGE = (32, 224)
 RES_BINS = (160, 96, 56)
 CONS_LAMBDA, ADV_WEIGHT, ADV_HIDDEN = 1.0, 1.0, 128
@@ -109,6 +116,9 @@ ROUTE_P, ROUTE_RANGE = 0.5, (32, 112)
 ROUTE_MM_DOWN, ROUTE_MM_UP = ("bilinear", "bicubic"), "bicubic"
 AA_TAPS = {4: (1, 6, 15, 20, 15, 6, 1), 2: (1, 4, 6, 4, 1)}
 AA_STRIDES = (4, 2, 2, 2)
+PHOTO_JITTER = (0.4, 0.4, 0.2, 0.1)
+PHOTO_P = (0.8, 0.2, 0.5)
+PHOTO_BLUR_KERNEL, PHOTO_BLUR_SIGMA = 13, (0.1, 2.0)
 
 PHASH_SIZE, PHASH_BLOCK, PHASH_MAX_BITS = 32, 8, 6
 FEAT_COS_MIN = 0.98
@@ -131,7 +141,7 @@ SPECTRUM_SEED, SPECTRUM_BOOT, PROBE_BOOT = 20261108, 2000, 1000
 SPECTRUM_BANDS = {"low_1_10": (1, 10), "mid_11_22": (11, 22), "near_23_24": (23, 24), "high_25_112": (25, 112)}
 
 CONFIGS = ("plain", "resaug1", "resaug2", "src", "adv", "augmix", "blur", "jpeg", "canon", "fpcanon",
-           "rdc", "rdcfp", "routeaug", "routeaug_mm", "aaconvnext", "canon24", "fpnopf")
+           "rdc", "rdcfp", "routeaug", "routeaug_mm", "aaconvnext", "photoaug", "canon24", "fpnopf")
 
 
 @dataclass(frozen=True)
@@ -155,6 +165,10 @@ class Recipe:
     fp_noise_test: float = FP_NOISE_TEST
     route_p: float = ROUTE_P
     route_range: tuple = ROUTE_RANGE
+    photo_jitter: tuple = PHOTO_JITTER
+    photo_p: tuple = PHOTO_P
+    photo_blur_kernel: int = PHOTO_BLUR_KERNEL
+    photo_blur_sigma: tuple = PHOTO_BLUR_SIGMA
     aug_p: float = AUG_P
     blur_kernel: int = BLUR_KERNEL
     blur_sigma: tuple = BLUR_SIGMA
@@ -237,14 +251,15 @@ def audit_features(meta, lap_var, hf):
     return np.column_stack(cols)
 
 
-def injected_audit_inputs(stored, meta, y, inject_class, s, store=IMG_STORE):
+def injected_audit_inputs(stored, meta, y, inject_class, s, store=IMG_STORE, inject_mask=None):
     """Audit inputs of an injected dataset: the injected class's files are described as s x s and its
-    sharpness is computed on the injected view (BOX down to s, bilinear back to the stored size)."""
+    sharpness is computed on the injected view (BOX down to s, bilinear back to the stored size).
+    With inject_mask, only the marked images are treated this way (partial designs)."""
     from PIL import Image
     meta = [dict(m) for m in meta]
     lap, hf = np.zeros(len(stored)), np.zeros(len(stored))
     for i, a in enumerate(stored):
-        if y[i] == inject_class:
+        if (y[i] == inject_class if inject_mask is None else inject_mask[i]):
             meta[i]["width"] = meta[i]["height"] = s
             a = np.asarray(Image.fromarray(a).resize((s, s), Image.BOX).resize((store, store), Image.BILINEAR))
         lap[i], hf[i] = sharpness_descriptors(a)
@@ -402,6 +417,28 @@ def inject(x_store, s, store=IMG_STORE):
     return degrade(x_store, s, store)
 
 
+def equal_share(y, inject_class):
+    """Share of every class shrunk in the equal-shrinking control: that of the injected class in the dataset, so that
+    about as many images are shrunk as in the full injection (731 against 730 for ACK on PAD-UFES-20)."""
+    return float((np.asarray(y) == inject_class).mean())
+
+
+def injection_mask(y, seed, share=1.0, inject_class=None):
+    """Boolean mask of the images whose TRAINING copy is shrunk.
+
+    Graded injection: a share of `inject_class` only. Equal shrinking: inject_class=None, the same share of every class.
+    The order within each class is drawn once per seed, for every class, so a larger share contains the smaller ones.
+    """
+    y = np.asarray(y)
+    g = np.random.default_rng(MASK_SEED + seed)
+    m = np.zeros(len(y), bool)
+    for c in range(int(y.max()) + 1):
+        order = g.permutation(np.where(y == c)[0])
+        if inject_class is None or c == inject_class:
+            m[order[:int(round(share * len(order)))]] = True
+    return m
+
+
 def chain_view(x_crop, s, size=IMG_SIZE):
     """Chain test view: the test crop itself shrunk to the injected size s."""
     return degrade(x_crop, s, size)
@@ -424,6 +461,27 @@ def route_aug(x_store, rng, matched=True, recipe=None):
             lo = F.interpolate(xj, size=(s, s), mode=mode, align_corners=False, antialias=True)
             x_store[j:j + 1] = F.interpolate(lo, size=(rc.store, rc.store), mode=ROUTE_MM_UP, align_corners=False).clamp(0, 1)
     return x_store
+
+
+def photo_aug(x, rng, recipe=None):
+    """Photo-aug on the training crops, drawn per image: colour jitter (probability 0.8; brightness and contrast 0.4,
+    saturation 0.2, hue 0.1), greyscale (0.2) and Gaussian blur (0.5; 13 x 13, sigma ~ U(0.1, 2.0)). Test images are
+    not changed. The jitter strengths come from torch's global generator, which run_unit seeds."""
+    from torchvision.transforms import ColorJitter
+    from torchvision.transforms.functional import gaussian_blur, rgb_to_grayscale
+    rc = recipe or Recipe()
+    jitter = ColorJitter(*rc.photo_jitter)
+    out = []
+    for im in x:
+        p, s = rng.random(3), float(rng.uniform(rc.photo_blur_sigma[0], rc.photo_blur_sigma[1]))
+        if p[0] < rc.photo_p[0]:
+            im = jitter(im)
+        if p[1] < rc.photo_p[1]:
+            im = rgb_to_grayscale(im, num_output_channels=3)
+        if p[2] < rc.photo_p[2]:
+            im = gaussian_blur(im, [rc.photo_blur_kernel] * 2, [s, s])
+        out.append(im)
+    return torch.stack(out).clamp(0, 1)
 
 
 def _cpu_aug(u8, kind, rng, recipe):
@@ -639,7 +697,7 @@ def train_step(model, x, t, config, rng, nrm, recipe=None, step=0, steps=1):
     if config == "resaug1":
         sel = torch.from_numpy(rng.random(len(x)) < rc.aug_p).to(x.device)
         x = torch.where(sel[:, None, None, None], degrade(x, r, rc.size), x)
-    elif config in ("blur", "canon", "fpcanon", "canon24", "fpnopf"):
+    elif config in ("blur", "canon", "fpcanon", "canon24", "fpnopf", "photoaug"):
         with torch.autocast(x.device.type, enabled=False):
             if config == "blur":
                 from torchvision.transforms.functional import gaussian_blur
@@ -650,6 +708,8 @@ def train_step(model, x, t, config, rng, nrm, recipe=None, step=0, steps=1):
                 x = canon_view(x, None, rc)
             elif config == "canon24":
                 x = degrade(x, rc.canon24_res, rc.size)
+            elif config == "photoaug":
+                x = photo_aug(x, rng, rc)
             else:
                 x = fp_canon(x, rng, True, rc, prefilter=config == "fpcanon")
     if config in ("resaug2", "src", "adv"):
@@ -677,14 +737,18 @@ def train_step(model, x, t, config, rng, nrm, recipe=None, step=0, steps=1):
     return F.cross_entropy(model(nrm(x)).float(), t)
 
 
-def train_model(model, images, labels, train_idx, config, seed_value, recipe=None, inject_spec=None, device="cpu"):
+def train_model(model, images, labels, train_idx, config, seed_value, recipe=None, inject_spec=None, device="cpu",
+                inject_mask=None):
     """Train for a fixed number of epochs (12 in the paper) with no early stopping and no model selection.
 
     AdamW, linear warm-up then per-step cosine decay, mixed float16 on CUDA.
-    inject_spec = (class index, size) shrinks that class's training images at the stored size.
+    inject_spec = (class index, size) shrinks that class's training images at the stored size. With inject_mask, a
+    boolean array over all images (see injection_mask), the marked images are shrunk to that size instead.
     Returns the generator so that test-time noise continues the run's seeded stream.
     """
     rc = recipe or Recipe()
+    if inject_mask is not None and (inject_spec is None or len(inject_mask) != len(labels)):
+        raise ValueError("inject_mask needs inject_spec = (class, size) and one entry per image")
     rng = np.random.default_rng(seed_value)
     model.to(device)
     nrm = _normaliser(model, device)
@@ -704,7 +768,9 @@ def train_model(model, images, labels, train_idx, config, seed_value, recipe=Non
         order = rng.permutation(train_idx)
         for k in range(0, len(order), rc.batch):
             b = order[k:k + rc.batch]
-            mask = (labels[b] == inject_spec[0]) if inject_spec else None
+            mask = None
+            if inject_spec:
+                mask = labels[b] == inject_spec[0] if inject_mask is None else np.asarray(inject_mask)[b]
             x = training_views(images[b], rng, rc, cpu_kind, mask, inject_spec[1] if inject_spec else None, route, device)
             t = torch.from_numpy(labels[b]).to(device)
             with torch.autocast(torch.device(device).type, dtype=torch.float16, enabled=cuda):
@@ -764,7 +830,7 @@ def predict(model, images, test_idx, config, rng, recipe=None, resolutions=None,
 
 
 def run_unit(images, labels, folds, fold, seed, config, n_classes, build=None, recipe=None, inject_spec=None,
-             flagged=None, backbone="convnext_tiny", device="cpu"):
+             flagged=None, backbone="convnext_tiny", device="cpu", inject_mask=None):
     """One seed-fold unit: seed with 1000 * seed + fold, build, train on the other folds, predict the test fold.
 
     The test resolutions are extended with the injected size so that the chain test can be read off.
@@ -779,7 +845,7 @@ def run_unit(images, labels, folds, fold, seed, config, n_classes, build=None, r
     folds = np.asarray(folds)
     tr, te = np.where(folds != fold)[0], np.where(folds == fold)[0]
     model = build() if build else build_model(config, n_classes, flagged, backbone)
-    model, rng, hist = train_model(model, images, labels, tr, config, sv, rc, inject_spec, device)
+    model, rng, hist = train_model(model, images, labels, tr, config, sv, rc, inject_spec, device, inject_mask)
     res = list(rc.test_res) + ([inject_spec[1]] if inject_spec and inject_spec[1] not in rc.test_res else [])
     out = predict(model, images, te, config, rng, rc, res, device)
     return dict(idx=te, y=np.asarray(labels)[te], prob=out, train_loss=hist)
@@ -926,6 +992,38 @@ def friedman(*columns):
     return float(st.statistic), float(st.pvalue)
 
 
+def holm(p):
+    """Holm step-down adjusted p-values."""
+    p = np.asarray(p, float)
+    o = np.argsort(p)
+    adj = np.minimum(1.0, np.maximum.accumulate(p[o] * np.arange(len(p), 0, -1)))
+    out = np.empty(len(p))
+    out[o] = adj
+    return out
+
+
+def page_trend(recall_by_share):
+    """Page's test that recall falls as the injected share grows. Input: units x shares, shares in increasing order."""
+    R = np.asarray(recall_by_share, float)
+    res = stats.page_trend_test(R, predicted_ranks=np.arange(R.shape[1], 0, -1))
+    return float(res.statistic), float(res.pvalue)
+
+
+def patient_recall_drop(correct_inj, correct_ref, patients, n_boot=N_BOOT, seed=0):
+    """Sharp-recall drop with an interval that resamples patients.
+
+    correct_*: seeds x images, True where a sharp test image of the injected class is recognised (out of fold);
+    patients: patient of each of those images. Returns (drop, lower, upper) in points.
+    Interval bounds can differ from the paper's in the first decimal, because the random draws differ.
+    """
+    d = 100.0 * (np.asarray(correct_inj, float).mean(0) - np.asarray(correct_ref, float).mean(0))
+    up, inv = np.unique(np.asarray(patients), return_inverse=True)
+    num, den = np.bincount(inv, d), np.bincount(inv).astype(float)
+    g = np.random.default_rng(seed)
+    bs = [num[b].sum() / den[b].sum() for b in (g.integers(0, len(up), len(up)) for _ in range(n_boot))]
+    return float(d.mean()), float(np.percentile(bs, 2.5)), float(np.percentile(bs, 97.5))
+
+
 def _verdict(ok):
     return "PASS" if ok else "FAIL"
 
@@ -1046,7 +1144,7 @@ def linear_probe_auc(S_sharp, S_route, patients, boot=None, n_boot=PROBE_BOOT, n
     g = np.r_[patients, patients]
     oof = np.zeros(2 * n)
     for tr, te in GroupKFold(n_splits=n_splits).split(X, y, g):
-        m = make_pipeline(StandardScaler(), LogisticRegression(C=1.0, max_iter=5000)).fit(X[tr], y[tr])
+        m = make_pipeline(StandardScaler(), LogisticRegression(max_iter=5000)).fit(X[tr], y[tr])
         oof[te] = m.predict_proba(X[te])[:, 1]
     idx = np.r_[inv, inv]
     bauc = [roc_auc_score(y, oof, sample_weight=np.bincount(b, minlength=len(up))[idx].astype(float)) for b in boot[:n_boot]]

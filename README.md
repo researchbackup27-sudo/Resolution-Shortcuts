@@ -10,9 +10,12 @@ Reference implementation for:
   shortcut audit (Laplacian variance, the high-frequency share rho_HF, the metadata and sharpness-only flag rule),
   the perceptual hash over eight rotations and reflections, duplicate and patient grouping and grouped folds,
   the shortcut injection and the chain test, the generic fixes (resolution augmentation, SRC, ADV, AugMix, blur,
-  JPEG), Canon, FP-canon, RDC and RDC-fp, Route-aug, the anti-aliased ConvNeXt-T, the two ablations (Canon-24 and FP-canon without its pre-filter), the training recipe, the
-  evaluation measures, the statistical tests, the pre-specified decision rules and the spectral analysis.
+  JPEG), Canon, FP-canon, RDC and RDC-fp, Route-aug, the anti-aliased ConvNeXt-T, Photo-aug (colour jitter,
+  greyscale and blur), the two ablations (Canon-24 and FP-canon without its pre-filter), the graded injection and
+  the equal-shrinking control, the training recipe, the recall, macro-F1, calibration-error and shrink-test
+  measures, the statistical tests, the pre-specified decision rules and the spectral analysis.
 - `demo.py`: runs the audit, the grouped folds, the injection test with plain inputs and with the FP-canon view,
+  a partial injection and the equal-shrinking control with plain inputs,
   a one-epoch training and prediction pass of every configuration in `CONFIGS` on an injected fold, the spectral
   analysis, the statistics and the decision rules on synthetic stripe textures with an injected resolution
   shortcut, then checks the implementation against independent references. Needs none of the datasets, downloads
@@ -27,7 +30,7 @@ python demo.py
 The models of the paper are built with `resolution_shortcut.build_model`; pass `pretrained=True` for the
 ImageNet-1k weights listed in `resolution_shortcut.BACKBONES`.
 
-Tested with torch 2.15, timm 1.0.31, numpy 2.5, scipy 1.18, scikit-learn 1.9.
+Tested with torch 2.16, timm 1.0.32, numpy 2.6, scipy 1.18, scikit-learn 1.10.
 
 ## Datasets
 
