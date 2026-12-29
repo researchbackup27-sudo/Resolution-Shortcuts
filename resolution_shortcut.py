@@ -36,6 +36,10 @@ Map from the paper to this module:
                                                       paired_summary, unpaired_summary,
                                                       mcnemar_per_seed, friedman, holm,
                                                       page_trend, patient_recall_drop
+  Exploratory threshold checks ...................... class_auroc, matched_recall, correct_for_share,
+                                                      false_call_rate
+  Exposed images, random vs grouped split ........... exposure_contrast
+  Trained models on external photographs ............ two_way_interval, native_vs_shrunk
   Table "Pre-specified decision rules" .............. phenomenon_rule, immunity_rule, chain_rule,
                                                       affordability_rule, recovery_rule, kill_rule,
                                                       shrink_rule, rdc_fix_rule, rdc_parity_rule
@@ -75,7 +79,8 @@ __all__ = [
     "class_recall", "sharp_recall_drop", "chain_difference", "shrink_test_rate", "macro_f1", "ece",
     "rng_for", "bootstrap_ci", "wilcoxon_p", "benjamini_hochberg", "rank_biserial", "corrected_t_interval",
     "nadeau_bengio_p", "paired_summary", "unpaired_summary", "mcnemar_per_seed", "friedman",
-    "holm", "page_trend", "patient_recall_drop",
+    "holm", "page_trend", "patient_recall_drop", "class_auroc", "false_call_rate", "matched_recall", "correct_for_share",
+    "exposure_contrast", "two_way_interval", "native_vs_shrunk",
     "phenomenon_rule", "immunity_rule", "chain_rule", "affordability_rule", "recovery_rule", "kill_rule",
     "shrink_rule", "rdc_fix_rule", "rdc_parity_rule",
     "spectral_routes", "radial_log_power", "patient_bootstrap", "spectral_difference_db", "linear_probe_auc",
@@ -1022,6 +1027,85 @@ def patient_recall_drop(correct_inj, correct_ref, patients, n_boot=N_BOOT, seed=
     g = np.random.default_rng(seed)
     bs = [num[b].sum() / den[b].sum() for b in (g.integers(0, len(up), len(up)) for _ in range(n_boot))]
     return float(d.mean()), float(np.percentile(bs, 2.5)), float(np.percentile(bs, 97.5))
+
+
+def class_auroc(prob, y, c):
+    """Area under the curve of class c against the rest (rank formula, ties count one half; nan when c is absent)."""
+    s, pos = np.asarray(prob, float)[:, c], np.asarray(y) == c
+    n1, n0 = int(pos.sum()), int((~pos).sum())
+    return float((stats.rankdata(s)[pos].sum() - n1 * (n1 + 1) / 2) / (n1 * n0))
+
+
+def false_call_rate(prob, y, c):
+    """Share of the images of other classes that are predicted as class c."""
+    m = np.asarray(y) != c
+    return float((np.asarray(prob)[m].argmax(1) == c).mean())
+
+
+def matched_recall(prob, y, c, n_false):
+    """Recall of class c with its threshold set so that n_false images of other classes are called c.
+
+    The threshold lies midway between the n_false-th and the next highest score of the other classes. If those two
+    scores are equal, the tied images are not called c and the count falls below n_false. The threshold uses the test
+    labels: a diagnostic that splits a recall loss into threshold and ranking, not a usable correction.
+    The paper takes n_false from the default decision of the clean run on the same test fold and applies the same
+    rule to the clean run and to the injected run.
+    """
+    s, pos = np.asarray(prob, float)[:, c], np.asarray(y) == c
+    neg = np.sort(s[~pos])[::-1]
+    if not 0 < n_false < len(neg):
+        raise ValueError("n_false must lie between 1 and the number of images of other classes minus 1")
+    return float((s[pos] > (neg[n_false - 1] + neg[n_false]) / 2).mean())
+
+
+def correct_for_share(prob, c, share_sharp):
+    """Divide the probability of class c by the share of its training images left sharp, then renormalise.
+
+    Needs that share, which must be above zero, so it is undefined for the full injection.
+    """
+    if not 0 < share_sharp <= 1:
+        raise ValueError("share_sharp must lie in (0, 1]")
+    q = np.array(prob, float)
+    q[:, c] /= share_sharp
+    return q / q.sum(1, keepdims=True)
+
+
+def exposure_contrast(correct_random, correct_grouped, exposed_random):
+    """Accuracy of the images exposed under the random split and of the rest, on both splits (one seed).
+
+    Every image is its own control, because it is also scored under the grouped split, where none is exposed.
+    Returns (exposed random, exposed grouped, rest random, rest grouped), in per cent.
+    """
+    r, g, e = np.asarray(correct_random, float), np.asarray(correct_grouped, float), np.asarray(exposed_random, bool)
+    return tuple(100.0 * float(v.mean()) for v in (r[e], g[e], r[~e], g[~e]))
+
+
+def two_way_interval(values, n_boot=N_BOOT, seed=0, level=0.95):
+    """Mean of a runs x images matrix, in per cent, with a percentile interval that resamples runs and images together."""
+    V = np.asarray(values, float)
+    n_runs, n_img = V.shape
+    g = np.random.default_rng(seed)
+    bs = []
+    for k in range(0, n_boot, 500):
+        m = min(500, n_boot - k)
+        a = g.multinomial(n_runs, np.full(n_runs, 1 / n_runs), m) / n_runs
+        b = g.multinomial(n_img, np.full(n_img, 1 / n_img), m) / n_img
+        bs.append(((a @ V) * b).sum(1))
+    lo, hi = np.percentile(np.concatenate(bs), [50 * (1 - level), 50 * (1 + level)])
+    return 100.0 * float(V.mean()), 100.0 * float(lo), 100.0 * float(hi)
+
+
+def native_vs_shrunk(prob_native, prob_shrunk, c, n_boot=N_BOOT, seed=0):
+    """Trained models on external photographs that all belong to class c, each photograph as its own control.
+
+    prob_*: runs x images x classes, for the photographs at native resolution and after D_r (predict with
+    resolutions=(224, r) gives both). Returns the recognised share at native resolution, after shrinking, and the
+    change in points, each as (value, lower, upper) from two_way_interval.
+    """
+    a = np.asarray(prob_native).argmax(-1) == c
+    b = np.asarray(prob_shrunk).argmax(-1) == c
+    return dict(native=two_way_interval(a, n_boot, seed), shrunk=two_way_interval(b, n_boot, seed),
+                change=two_way_interval(b.astype(float) - a, n_boot, seed))
 
 
 def _verdict(ok):

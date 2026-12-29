@@ -7,7 +7,8 @@ generated stripe textures (the class is the stripe angle) are written as PNG fil
 CNN is trained on the clean images with and without the injection (90deg training images
 shrunk to 24 px at the stored size), with plain inputs and with the FP-canon view, and every
 configuration of the paper is then trained for one epoch on one injected fold. Two further
-designs shrink only half of the 90deg images, or the same share of every class. Images are
+designs shrink only half of the 90deg images, or the same share of every class, and the
+models of one seed trained with the injection are scored on newly drawn 90deg images they never saw. Images are
 stored at 72 px and cropped to 64 px, so every size of the paper is scaled down; the learning
 rate is raised because the network starts from random weights. Runs on a laptop CPU in about
 three minutes.
@@ -146,7 +147,7 @@ def main():
     clean_files, scraped_files, y, pid, dups = make_files()
     K = len(CLASSES)
 
-    print("[1/10] Audit: sharpness descriptors, flag rule, perceptual-hash grouping")
+    print("[1/11] Audit: sharpness descriptors, flag rule, perceptual-hash grouping")
     X, g32, meta = load(clean_files)
     D = rs.phash_distance(g32)
     H = np.stack([rs.phash_bits(g) for g in g32])
@@ -181,7 +182,7 @@ def main():
     print(f"  injected   : 90deg described as {INJ_SIZE} x {INJ_SIZE} files, sharpness on the injected view; sharpness-only "
           f"recall {res['sharpness']['recall']['90deg']:.2f}, flagged {res['sharpness']['flagged']}; injection may proceed: {gate}")
 
-    print("\n[2/10] Folds: stratified group split vs random split")
+    print("\n[2/11] Folds: stratified group split vs random split")
     folds = {}
     for s in SEEDS:
         folds[("grouped", s)] = rs.grouped_folds(y, groups, s, N_FOLDS)
@@ -224,7 +225,7 @@ def main():
               f"{inj['f1'].mean():.3f}, ECE clean {ref['ece'].mean():.3f}; other classes called 90deg at {LOWEST} px: "
               f"clean {ref['shrink'].mean():.3f}, injected {inj['shrink'].mean():.3f}")
 
-    print(f"\n[3/10] Injection test, plain inputs ({len(SEEDS)} seeds x {N_FOLDS} grouped folds, {TOY.epochs} epochs each)")
+    print(f"\n[3/11] Injection test, plain inputs ({len(SEEDS)} seeds x {N_FOLDS} grouped folds, {TOY.epochs} epochs each)")
     t = time.time()
     run("plain", "grouped", False)
     run("plain", "grouped", True)
@@ -232,7 +233,7 @@ def main():
     report("plain")
     print(f"  ({time.time() - t:.0f} s)")
 
-    print("\n[4/10] Injection test, FP-canon view (pre-filter, random kernel and size, low-pass, noise)")
+    print("\n[4/11] Injection test, FP-canon view (pre-filter, random kernel and size, low-pass, noise)")
     t = time.time()
     run("fpcanon", "grouped", False)
     run("fpcanon", "grouped", True)
@@ -243,7 +244,7 @@ def main():
     print("  recall, not from delta_chain.")
     print(f"  ({time.time() - t:.0f} s)")
 
-    print("\n[5/10] Partial injection and equal shrinking, plain inputs")
+    print("\n[5/11] Partial injection and equal shrinking, plain inputs")
     t = time.time()
     clean, full = units[("plain", "grouped", False)]["rec"], units[("plain", "grouped", True)]["rec"]
     for kind, label in (("half", "half of the 90deg images shrunk"), ("equal", f"{100 * rs.equal_share(y, LOWRES):.0f}% of every class shrunk")):
@@ -258,7 +259,7 @@ def main():
     print(f"  full injection, interval over patients: {d:+.1f} pts [{lo:+.1f}, {hi:+.1f}]")
     print(f"  ({time.time() - t:.0f} s)")
 
-    print(f"\n[6/10] Every configuration ({len(rs.CONFIGS)}), one epoch on grouped fold 0 of seed 0 with the injection")
+    print(f"\n[6/11] Every configuration ({len(rs.CONFIGS)}), one epoch on grouped fold 0 of seed 0 with the injection")
     t = time.time()
     for config in rs.CONFIGS:
         o = rs.run_unit(X, y, folds[("grouped", 0)], 0, 0, config, K, build=lambda c=config: toy_model(c, K),
@@ -271,7 +272,7 @@ def main():
     print("  One epoch checks that each configuration trains and predicts; it says nothing about how well.")
     print(f"  ({time.time() - t:.0f} s)")
 
-    print("\n[7/10] Spectral analysis of the model inputs (injected and chain routes vs the sharp route)")
+    print("\n[7/11] Spectral analysis of the model inputs (injected and chain routes vs the sharp route)")
     xs = torch.from_numpy(X).permute(0, 3, 1, 2).float().div(255)
     routes = rs.spectral_routes(xs, INJ_SIZE, TOY)
     rng = np.random.default_rng(rs.SPECTRUM_SEED)
@@ -286,7 +287,7 @@ def main():
             txt = ", ".join(f"{b} {m:+.1f} [{lo:+.1f}, {hi:+.1f}]" for b, (m, lo, hi) in db.items())
             print(f"  {canon:7s} {route:8s} dB: {txt}; probe AUC {pr['auc']:.3f} [{pr['auc_ci'][0]:.3f}, {pr['auc_ci'][1]:.3f}]")
 
-    print("\n[8/10] Statistics on the per-unit values (unit = seed x fold)")
+    print("\n[8/11] Statistics on the per-unit values (unit = seed x fold)")
     pl, plr = units[("plain", "grouped", True)], units[("plain", "grouped", False)]
     fp, fpr = units[("fpcanon", "grouped", True)], units[("fpcanon", "grouped", False)]
     fam = {"plain Delta_c": rs.sharp_recall_drop(pl["rec"], plr["rec"]),
@@ -308,7 +309,41 @@ def main():
     print(f"  McNemar fpcanon vs plain (clean, per seed): largest p {mc['p_mcnemar']:.4g}, "
           f"seeds with p < 0.05: {mc['seeds_significant']}/{len(SEEDS)}")
 
-    print("\n[9/10] Pre-specified decision rules (one injection here; the paper requires both)")
+    print("\n[9/11] Exploratory checks: threshold or ranking, exposed images, trained models on new images")
+    t = time.time()
+    auc, rec = {False: [], True: []}, {False: [], True: []}
+    for s in SEEDS:
+        for f in range(N_FOLDS):
+            m = folds[("grouped", s)] == f
+            clean_p, inj_p = oof[("plain", "grouped", False, s)][m], oof[("plain", "grouped", True, s)][m]
+            n_false = max(1, round(rs.false_call_rate(clean_p, y[m], LOWRES) * (y[m] != LOWRES).sum()))
+            for k, q in ((False, clean_p), (True, inj_p)):
+                auc[k].append(rs.class_auroc(q, y[m], LOWRES))
+                rec[k].append(rs.matched_recall(q, y[m], LOWRES, n_false))
+    print(f"  full injection, plain: change of 90deg recall {summ['plain Delta_c']['mean_delta']:+.1f} pts at the default decision, "
+          f"{100 * (np.mean(rec[True]) - np.mean(rec[False])):+.1f} pts at matched false positives; AUC {np.mean(auc[False]):.3f} -> {np.mean(auc[True]):.3f}")
+    half = np.concatenate([oof[("plain", "grouped", "half", s)] for s in SEEDS])
+    yy = np.tile(y, len(SEEDS))
+    print(f"  half of the 90deg images shrunk: sharp recall {rs.class_recall(half, yy, LOWRES):.3f}, "
+          f"{rs.class_recall(rs.correct_for_share(half, LOWRES, 0.5), yy, LOWRES):.3f} after dividing by the share left sharp")
+    ex = np.mean([rs.exposure_contrast(oof[("plain", "random", False, s)].argmax(1) == y, oof[("plain", "grouped", False, s)].argmax(1) == y,
+                                       rs.exposed(groups, folds[("random", s)])) for s in SEEDS], 0)
+    print(f"  accuracy, random / grouped split: exposed images {ex[0]:.1f} / {ex[1]:.1f}%, the others {ex[2]:.1f} / {ex[3]:.1f}%")
+    new_files, _, new_y, _, _ = make_files(seed=DATA_SEED + 1)
+    new = load([a for a, c in zip(new_files, new_y) if c == LOWRES])[0]
+    P_nat, P_shr = [], []
+    for f in range(N_FOLDS):
+        torch.manual_seed(rs.unit_seed(0, f))
+        model, rng_m, _ = rs.train_model(build(), X, y, np.where(folds[("grouped", 0)] != f)[0], "plain", rs.unit_seed(0, f), TOY, (LOWRES, INJ_SIZE))
+        o = rs.predict(model, new, np.arange(len(new)), "plain", rng_m, TOY, (SHARP, INJ_SIZE))
+        P_nat.append(o[SHARP])
+        P_shr.append(o[INJ_SIZE])
+    e = rs.native_vs_shrunk(np.stack(P_nat), np.stack(P_shr), LOWRES)
+    print(f"  {len(new)} new sharp 90deg images, plain models trained with the injection: recognised "
+          + ", ".join(f"{k} {v[0]:+.1f} [{v[1]:+.1f}, {v[2]:+.1f}]" if k == "change" else f"{k} {v[0]:.1f}% [{v[1]:.1f}, {v[2]:.1f}]" for k, v in e.items()))
+    print(f"  ({time.time() - t:.0f} s)")
+
+    print("\n[10/11] Pre-specified decision rules (one injection here; the paper requires both)")
     cost = summ["fpcanon - plain accuracy"]
     print(f"  with {len(SEEDS) * N_FOLDS} units the smallest two-sided Wilcoxon p is {2 / 2 ** (len(SEEDS) * N_FOLDS):.4f}, "
           "so BH within a family of five can stay above 0.05 even when every unit agrees")
@@ -324,7 +359,7 @@ def main():
     print(f"  fpcanon  cost: {cost['mean_delta']:+.2f} pts, CI lower bound {cost['ci_lo']:+.2f}; affordability "
           f"{rs.affordability_rule(cost['ci_lo'])}; kill rule {rs.kill_rule([cost['mean_delta']], verdicts['fpcanon'])}")
 
-    print("\n[10/10] Implementation checks (fast or library path vs an independent reference)")
+    print("\n[11/11] Implementation checks (fast or library path vs an independent reference)")
     checks(g32[:40], link, same_patient, groups)
     print(f"\nTotal runtime {time.time() - t0:.0f} s")
 
@@ -384,6 +419,25 @@ def checks(g32, link, same_patient, groups):
     ok = [int(m.sum()) for m in ms] == [365, 584, 694] and all((a <= b).all() for a, b in zip(ms, ms[1:]))
     ok &= not any(m[yy != 0].any() for m in ms) and np.bincount(yy[eq]).tolist() == [232, 268, 17, 78, 61, 75]
     print(f"  injection masks: class counts of the paper, nested shares: {verdict(ok)}")
+
+    from sklearn.metrics import roc_auc_score
+    pr, yy = rng.dirichlet(np.ones(3), 90), rng.integers(0, 3, 90)
+    pr[:20] = np.round(pr[:20], 1)
+    print(f"  AUC of one class (rank formula, with ties) vs scikit-learn: {verdict(abs(rs.class_auroc(pr, yy, 1) - roc_auc_score(yy == 1, pr[:, 1])) < 1e-12)}")
+    pr = rng.dirichlet(np.ones(3), 90)
+    ok = True
+    for n_false in (1, 5, 20):
+        cut = min(c for c in pr[:, 1] if (pr[yy != 1, 1] > c).sum() == n_false)
+        lo_, hi_ = sorted(pr[yy != 1, 1])[-n_false - 1], sorted(pr[yy != 1, 1])[-n_false]
+        ref = np.mean([v > (lo_ + hi_) / 2 for v in pr[yy == 1, 1]])
+        ok &= cut >= lo_ and abs(rs.matched_recall(pr, yy, 1, n_false) - ref) < 1e-12 and sum(v > (lo_ + hi_) / 2 for v in pr[yy != 1, 1]) == n_false
+    print(f"  recall at matched false positives vs explicit threshold (1, 5, 20 false calls): {verdict(ok)}")
+    V = rng.random((4, 30)) < 0.4
+    g2 = np.random.default_rng(3)
+    a_, b_ = g2.multinomial(4, np.full(4, 1 / 4), 200), g2.multinomial(30, np.full(30, 1 / 30), 200)
+    ref = [100 * V[np.repeat(np.arange(4), i)][:, np.repeat(np.arange(30), j)].mean() for i, j in zip(a_, b_)]
+    out = rs.two_way_interval(V, n_boot=200, seed=3)
+    print(f"  two-way bootstrap vs explicit resampling of runs and images: {verdict(np.allclose(out, (100 * V.mean(), *np.percentile(ref, [2.5, 97.5]))))}")
 
     x = torch.rand(2, 3, 23, 31)
     ok = True
