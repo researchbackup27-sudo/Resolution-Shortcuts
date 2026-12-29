@@ -2,7 +2,7 @@
 
 Reference implementation for:
 
-**Resolution shortcuts in web-collected medical images: fixes that pass degraded-image tests fail on sharp images**
+**When classifiers learn image resolution instead of disease: a shortcut-injection test for resolution fixes**
 
 ## Contents
 
