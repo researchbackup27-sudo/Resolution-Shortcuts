@@ -2,7 +2,7 @@
 
 Reference implementation for:
 
-**When classifiers learn image resolution instead of disease: a shortcut-injection test for resolution fixes**
+**When medical image classifiers learn resolution instead of disease: a shortcut-injection test of whether fixes work**
 
 ## Contents
 

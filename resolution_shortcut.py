@@ -1,5 +1,5 @@
-"""Reference implementation of the methods in "When classifiers learn image resolution
-instead of disease: a shortcut-injection test for resolution fixes".
+"""Reference implementation of the methods in "When medical image classifiers learn resolution
+instead of disease: a shortcut-injection test of whether fixes work".
 
 Every function corresponds to a numbered equation or a named procedure in the paper.
 Choices that affect results are module constants or arguments (collected per run in
